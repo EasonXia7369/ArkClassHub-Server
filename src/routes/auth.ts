@@ -101,6 +101,20 @@ authRoutes.post('/api/auth/logout', authenticate, async (c) => {
   return c.json({ ok: true })
 })
 
+/** 令牌续期：换发新令牌（顺延 30 天）并销毁旧会话。客户端启动时静默调用，实现不掉线。 */
+authRoutes.post('/api/auth/renew', authenticate, async (c) => {
+  const user = c.get('user')!
+  const oldToken = bearerToken(c)
+  const newToken = await createSession(
+    c.env.DB,
+    user.userId,
+    user.role,
+    user.classId ?? null,
+  )
+  await destroySession(c.env.DB, oldToken)
+  return c.json({ token: newToken, user })
+})
+
 authRoutes.get('/api/auth/me', authenticate, async (c) => {
   const user = c.get('user')!
   // 教师/管理员随会话返回协议同意状态；学生（一体机）不走同意流程，返回 null

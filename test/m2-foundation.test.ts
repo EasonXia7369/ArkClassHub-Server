@@ -106,6 +106,37 @@ describe('M2 数据地基全流程', () => {
     expect(res.json().user.role).toBe('teacher')
   })
 
+  it('令牌续期：换发新令牌并销毁旧会话', async () => {
+    const renew = await inject({
+      method: 'POST',
+      url: '/api/auth/renew',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(renew.statusCode).toBe(200)
+    const newToken = renew.json().token
+    expect(newToken).toBeTruthy()
+    expect(newToken).not.toBe(teacherToken)
+
+    // 新令牌可用且身份不变
+    const me = await inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${newToken}` },
+    })
+    expect(me.statusCode).toBe(200)
+    expect(me.json().user.name).toBe('张老师')
+
+    // 旧令牌已销毁
+    const oldMe = await inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(oldMe.statusCode).toBe(401)
+
+    teacherToken = newToken
+  })
+
   it('邀请码不能重复使用', async () => {
     const res = await inject({
       method: 'POST',
