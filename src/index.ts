@@ -20,6 +20,7 @@ import { gradeRoutes } from './routes/grades.js'
 import { examRoutes } from './routes/exams.js'
 import { aiRoutes } from './routes/ai.js'
 import { wxPushRoutes } from './routes/wx-push.js'
+import { appRoutes } from './routes/app.js'
 
 /** 允许的前端来源：生产 Pages 域名 + 本地 Vite 开发服务器 + Windows 桌面端(Electron 自定义协议) */
 const ALLOWED_ORIGINS = ['https://ach.macrostar.top', 'http://localhost:5173', 'ark://app']
@@ -59,6 +60,7 @@ export function createApp() {
   app.route('/', homeworkRoutes)
   app.route('/', dutyRoutes)
   app.route('/', kioskRoutes)
+  app.route('/', appRoutes)
   app.route('/', messageRoutes)
   app.route('/', pushRoutes)
   app.route('/', timetableRoutes)
