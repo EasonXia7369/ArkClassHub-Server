@@ -174,40 +174,36 @@ describe('M4 作业与值日', () => {
     expect(r.missing).toEqual([stuIds[1]])
   })
 
-  it('登记应交截止时间并回显', async () => {
+  it('布置作业时设置上交截止时间（完整日期时间）并回显', async () => {
     const put = await inject({
       method: 'PUT',
-      url: `/api/classes/${classId}/hw-records`,
+      url: `/api/classes/${classId}/hw-tasks`,
       payload: {
         day: '2026-11-18',
         subject: '语文',
-        item_no: 0,
-        title: '背诵第 5 段',
-        due_at: '08:00',
-        missing: [stuIds[0]],
+        content: '背诵第 5 段',
+        due_at: '2026-11-19T08:00',
       },
       headers: { authorization: `Bearer ${teacherToken}` },
     })
     expect(put.statusCode).toBe(200)
     const read = await inject({
       method: 'GET',
-      url: `/api/classes/${classId}/hw-records?from=2026-11-18&to=2026-11-18`,
+      url: `/api/classes/${classId}/hw-tasks?from=2026-11-18&to=2026-11-18`,
       headers: { authorization: `Bearer ${teacherToken}` },
     })
-    expect(read.json().records[0].due_at).toBe('08:00')
+    expect(read.json().tasks[0].due_at).toBe('2026-11-19T08:00')
   })
 
   it('不传 due_at 保留原值；传空串清除', async () => {
     const put = (due_at?: string) =>
       inject({
         method: 'PUT',
-        url: `/api/classes/${classId}/hw-records`,
+        url: `/api/classes/${classId}/hw-tasks`,
         payload: {
           day: '2026-11-19',
           subject: '数学',
-          item_no: 0,
-          title: '练习册 P50',
-          missing: [],
+          content: '练习册 P50',
           ...(due_at === undefined ? {} : { due_at }),
         },
         headers: { authorization: `Bearer ${teacherToken}` },
@@ -215,23 +211,23 @@ describe('M4 作业与值日', () => {
     const read = () =>
       inject({
         method: 'GET',
-        url: `/api/classes/${classId}/hw-records?from=2026-11-19&to=2026-11-19`,
+        url: `/api/classes/${classId}/hw-tasks?from=2026-11-19&to=2026-11-19`,
         headers: { authorization: `Bearer ${teacherToken}` },
       })
 
-    await put('07:30')
-    await put(undefined) // 只改名单，不带截止时间
-    expect((await read()).json().records[0].due_at).toBe('07:30')
+    await put('2026-11-20T07:30')
+    await put(undefined) // 只改作业内容，不带截止时间
+    expect((await read()).json().tasks[0].due_at).toBe('2026-11-20T07:30')
     await put('')
-    expect((await read()).json().records[0].due_at).toBe('')
+    expect((await read()).json().tasks[0].due_at).toBe('')
   })
 
   it('due_at 格式非法返回 400', async () => {
-    for (const bad of ['8:00', '25:00', '08:60', '08:00:00', 'abc']) {
+    for (const bad of ['08:00', '2026-11-20 08:00', '2026-02-30T08:00', '2026-11-20T25:00', 'abc']) {
       const res = await inject({
         method: 'PUT',
-        url: `/api/classes/${classId}/hw-records`,
-        payload: { day: '2026-11-20', subject: '物理', title: '', due_at: bad, missing: [] },
+        url: `/api/classes/${classId}/hw-tasks`,
+        payload: { day: '2026-11-20', subject: '物理', content: '练习', due_at: bad },
         headers: { authorization: `Bearer ${teacherToken}` },
       })
       expect(res.statusCode).toBe(400)
@@ -295,7 +291,9 @@ describe('M4 作业与值日', () => {
       url: `/api/classes/${classId}/hw-tasks?from=2026-11-13&to=2026-11-13`,
       headers: { authorization: `Bearer ${teacherToken}` },
     })
-    expect(read.json().tasks).toEqual([{ day: '2026-11-13', subject: '语文', content: '背诵课文第 3 段' }])
+    expect(read.json().tasks).toEqual([
+      { day: '2026-11-13', subject: '语文', content: '背诵课文第 3 段', due_at: '' },
+    ])
 
     // 学生（值日生）可布置作业，审计记为 student
     const stuPut = await inject({
