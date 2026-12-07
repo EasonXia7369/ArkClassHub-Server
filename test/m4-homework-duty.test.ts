@@ -174,6 +174,70 @@ describe('M4 作业与值日', () => {
     expect(r.missing).toEqual([stuIds[1]])
   })
 
+  it('登记应交截止时间并回显', async () => {
+    const put = await inject({
+      method: 'PUT',
+      url: `/api/classes/${classId}/hw-records`,
+      payload: {
+        day: '2026-11-18',
+        subject: '语文',
+        item_no: 0,
+        title: '背诵第 5 段',
+        due_at: '08:00',
+        missing: [stuIds[0]],
+      },
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(put.statusCode).toBe(200)
+    const read = await inject({
+      method: 'GET',
+      url: `/api/classes/${classId}/hw-records?from=2026-11-18&to=2026-11-18`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(read.json().records[0].due_at).toBe('08:00')
+  })
+
+  it('不传 due_at 保留原值；传空串清除', async () => {
+    const put = (due_at?: string) =>
+      inject({
+        method: 'PUT',
+        url: `/api/classes/${classId}/hw-records`,
+        payload: {
+          day: '2026-11-19',
+          subject: '数学',
+          item_no: 0,
+          title: '练习册 P50',
+          missing: [],
+          ...(due_at === undefined ? {} : { due_at }),
+        },
+        headers: { authorization: `Bearer ${teacherToken}` },
+      })
+    const read = () =>
+      inject({
+        method: 'GET',
+        url: `/api/classes/${classId}/hw-records?from=2026-11-19&to=2026-11-19`,
+        headers: { authorization: `Bearer ${teacherToken}` },
+      })
+
+    await put('07:30')
+    await put(undefined) // 只改名单，不带截止时间
+    expect((await read()).json().records[0].due_at).toBe('07:30')
+    await put('')
+    expect((await read()).json().records[0].due_at).toBe('')
+  })
+
+  it('due_at 格式非法返回 400', async () => {
+    for (const bad of ['8:00', '25:00', '08:60', '08:00:00', 'abc']) {
+      const res = await inject({
+        method: 'PUT',
+        url: `/api/classes/${classId}/hw-records`,
+        payload: { day: '2026-11-20', subject: '物理', title: '', due_at: bad, missing: [] },
+        headers: { authorization: `Bearer ${teacherToken}` },
+      })
+      expect(res.statusCode).toBe(400)
+    }
+  })
+
   it('按 item_no 删除：只删该项，其他项保留', async () => {
     const del = await inject({
       method: 'DELETE',

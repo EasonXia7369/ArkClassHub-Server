@@ -25,6 +25,14 @@ function itemNoOf(v: unknown): number | null {
   return n
 }
 
+/** 应交截止时间（当天 HH:mm）。空串/未传 = 不设置；格式非法返回 null。 */
+function dueAtOf(v: unknown): string | null {
+  if (v === undefined || v === null || v === '') return ''
+  const s = String(v).trim()
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) return null
+  return s
+}
+
 async function validateStudents(db: D1Database, classId: number, ids: number[]): Promise<boolean> {
   for (const id of ids) {
     const ok = await db
@@ -47,7 +55,7 @@ homeworkRoutes.get(
     if (!dateOf(from) || !dateOf(to)) return c.json({ error: 'from/to 必须为 YYYY-MM-DD' }, 400)
     const rows = (
       await c.env.DB.prepare(
-        `SELECT day, subject, item_no, title, missing_json, deleted FROM homework_records
+        `SELECT day, subject, item_no, title, due_at, missing_json, deleted FROM homework_records
          WHERE class_id = ?1 AND day >= ?2 AND day <= ?3
          ORDER BY day DESC, subject, item_no`,
       )
@@ -60,6 +68,7 @@ homeworkRoutes.get(
         subject: r.subject,
         item_no: r.item_no ?? 0,
         title: r.title,
+        due_at: r.due_at ?? '',
         missing: JSON.parse(r.missing_json) as number[],
         deleted: !!r.deleted,
       })),
@@ -67,8 +76,9 @@ homeworkRoutes.get(
   },
 )
 
-/** 写入某一项作业的未交名单。body: { day, subject, item_no?, title?, missing: number[] }
- *  item_no 缺省 0（老前端不传时行为不变）；title 不传则保留原值。 */
+/** 写入某一项作业的未交名单。body: { day, subject, item_no?, title?, due_at?, missing: number[] }
+ *  item_no 缺省 0（老前端不传时行为不变）；title / due_at 不传则保留原值。
+ *  due_at 是应交截止时间（HH:mm），仅记录展示，不参与未交判定。 */
 homeworkRoutes.put(
   '/api/classes/:id/hw-records',
   authenticate,
@@ -77,11 +87,12 @@ homeworkRoutes.put(
   async (c) => {
     const classId = Number(c.req.param('id'))
     const user = c.get('user')!
-    const { day, subject, item_no, title, missing, actor_student_id } = await c.req.json<{
+    const { day, subject, item_no, title, due_at, missing, actor_student_id } = await c.req.json<{
       day?: string
       subject?: string
       item_no?: number
       title?: string
+      due_at?: string
       missing?: number[]
       actor_student_id?: number
     }>()
@@ -90,18 +101,21 @@ homeworkRoutes.put(
     if (!subj) return c.json({ error: '科目必填' }, 400)
     const itemNo = itemNoOf(item_no)
     if (itemNo === null) return c.json({ error: `item_no 必须是 0~${MAX_ITEMS - 1} 的整数` }, 400)
+    const due = dueAtOf(due_at)
+    if (due === null) return c.json({ error: 'due_at 必须为 HH:mm（如 08:00）或空串' }, 400)
     if (!Array.isArray(missing) || !(await validateStudents(c.env.DB, classId, missing))) {
       return c.json({ error: 'missing 学生列表无效' }, 400)
     }
 
-    // title 不传 = 保留原值（大板上的快捷登记只打名单，不该把作业名称清掉）
+    // title / due_at 不传 = 保留原值（大板上的快捷登记只打名单，不该把作业名称清掉）
     const prev = await c.env.DB
       .prepare(
-        'SELECT title FROM homework_records WHERE class_id = ?1 AND day = ?2 AND subject = ?3 AND item_no = ?4',
+        'SELECT title, due_at FROM homework_records WHERE class_id = ?1 AND day = ?2 AND subject = ?3 AND item_no = ?4',
       )
       .bind(classId, day, subj, itemNo)
-      .first<{ title: string }>()
+      .first<{ title: string; due_at: string }>()
     const finalTitle = title === undefined ? (prev?.title ?? '') : title.slice(0, 120)
+    const finalDue = due_at === undefined ? (prev?.due_at ?? '') : due
 
     const nameRows = await Promise.all(
       missing.map((id) =>
@@ -123,20 +137,20 @@ homeworkRoutes.put(
     await c.env.DB.batch([
       c.env.DB
         .prepare(
-          `INSERT INTO homework_records (class_id, day, subject, item_no, title, missing_json, deleted, updated_at)
-           VALUES (?1,?2,?3,?4,?5,?6,0,?7)
+          `INSERT INTO homework_records (class_id, day, subject, item_no, title, due_at, missing_json, deleted, updated_at)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8)
            ON CONFLICT(class_id, day, subject, item_no)
-           DO UPDATE SET title = excluded.title, missing_json = excluded.missing_json,
-             deleted = 0, updated_at = excluded.updated_at`,
+           DO UPDATE SET title = excluded.title, due_at = excluded.due_at,
+             missing_json = excluded.missing_json, deleted = 0, updated_at = excluded.updated_at`,
         )
-        .bind(classId, day, subj, itemNo, finalTitle, JSON.stringify(missing), now),
+        .bind(classId, day, subj, itemNo, finalTitle, finalDue, JSON.stringify(missing), now),
       audit(
         c.env.DB,
         classId,
         user.role,
         user.userId || null,
         user.role === 'student' ? (actorName ? actorName + ' 登记作业' : '学生登记作业') : '作业未交登记',
-        `${day} ${subj}${finalTitle ? '（' + finalTitle.slice(0, 20) + '）' : ''} 未交 ${missing.length} 人${missing.length ? '：' + names.slice(0, 8).join('、') : ''}`,
+        `${day} ${subj}${finalTitle ? '（' + finalTitle.slice(0, 20) + '）' : ''}${finalDue ? ' 截止' + finalDue : ''} 未交 ${missing.length} 人${missing.length ? '：' + names.slice(0, 8).join('、') : ''}`,
       ),
     ])
     await broadcastRefresh(c.env, classId, 'records', day)

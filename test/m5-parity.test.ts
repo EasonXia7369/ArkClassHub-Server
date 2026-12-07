@@ -96,6 +96,13 @@ describe('旧版功能对齐：改密 / 重命名 / 备份恢复', () => {
       },
       headers: { authorization: `Bearer ${teacherToken}` },
     })
+    // 作业截止时间随备份/恢复保留
+    await inject({
+      method: 'PUT',
+      url: `/api/classes/${classId}/hw-records`,
+      payload: { day: '2026-11-13', subject: '语文', title: '背诵课文', due_at: '08:00', missing: [] },
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
 
     const backup = await inject({
       method: 'GET',
@@ -107,6 +114,7 @@ describe('旧版功能对齐：改密 / 重命名 / 备份恢复', () => {
     expect(backupJson.app).toBe('ark-class-backup')
     expect(backupJson.students).toHaveLength(1)
     expect(backupJson.attendance).toHaveLength(1)
+    expect(backupJson.homework_records[0].due_at).toBe('08:00')
 
     // 备份之后继续修改数据
     await inject({
@@ -145,6 +153,13 @@ describe('旧版功能对齐：改密 / 重命名 / 备份恢复', () => {
     expect(restored.json().records).toHaveLength(1)
     expect(restored.json().records[0].status).toBe('late')
     expect(restored.json().records[0].note).toBe('堵车')
+
+    const restoredHw = await inject({
+      method: 'GET',
+      url: `/api/classes/${classId}/hw-records?from=2026-11-13&to=2026-11-13`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(restoredHw.json().records[0].due_at).toBe('08:00')
 
     // 恢复后学生名单保持（id 不变）
     const detail = await inject({
