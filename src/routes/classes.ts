@@ -192,24 +192,38 @@ classRoutes.get('/api/classes/:id/quote-config', ...reader, async (c) => {
 
 classRoutes.put('/api/classes/:id/quote-config', ...teacher, async (c) => {
   const classId = Number(c.req.param('id'))
-  const { source, cats, max_length, refresh_minutes } = await c.req.json<{
+  const { source, cats, max_length, refresh_minutes, lines } = await c.req.json<{
     source?: string
     cats?: string[]
     max_length?: number
     refresh_minutes?: number
+    lines?: Array<{ text?: string; author?: string }>
   }>()
   if (source !== 'builtin' && source !== 'hitokoto') {
     return c.json({ error: 'source 只能是 builtin 或 hitokoto' }, 400)
   }
-  let config: Record<string, unknown> = { source }
+  // 切换周期：0 = 每天一条；>0 = 每 N 分钟换一条（下限 5）
+  const rm = Number(refresh_minutes) || 0
+  const refresh = rm >= 5 ? Math.min(1440, Math.floor(rm)) : 0
+  let config: Record<string, unknown> = { source, refresh_minutes: refresh }
   if (source === 'hitokoto') {
     const picked = Array.isArray(cats) ? cats.filter((x) => HITOKOTO_CATS.has(x)) : []
     if (!picked.length) return c.json({ error: '至少选择一个句子分类' }, 400)
     const maxLen = Math.min(100, Math.max(10, Number(max_length) || 30))
-    // 切换周期：0 = 每天一条；>0 = 每 N 分钟换一条（下限 5，避免打爆一言接口）
-    const rm = Number(refresh_minutes) || 0
-    const refresh = rm >= 5 ? Math.min(1440, Math.floor(rm)) : 0
     config = { source, cats: picked, max_length: maxLen, refresh_minutes: refresh }
+  } else {
+    // 内置句子：老师可自定义「句子 + 作者」列表；留空数组则前端回退到默认内置句子
+    const raw = Array.isArray(lines) ? lines : []
+    if (raw.length > 200) return c.json({ error: '最多 200 条句子' }, 400)
+    const picked: Array<{ text: string; author: string }> = []
+    for (const item of raw) {
+      const text = typeof item?.text === 'string' ? item.text.trim() : ''
+      if (!text) continue
+      if (text.length > 80) return c.json({ error: '每条句子最多 80 字' }, 400)
+      const author = typeof item?.author === 'string' ? item.author.trim().slice(0, 40) : ''
+      picked.push({ text, author })
+    }
+    config = { source, lines: picked, refresh_minutes: refresh }
   }
   await c.env.DB
     .prepare('UPDATE classes SET quote_config = ? WHERE id = ?')

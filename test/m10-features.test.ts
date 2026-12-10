@@ -125,6 +125,36 @@ describe('消息弹出开关/删除 + 快捷短语 + 家长链接 + 创建教师
     })
     expect(def.json().config).toEqual({ source: 'builtin' })
 
+    // 内置句子：自定义（句子+作者）与切换周期
+    const withLines = await inject({
+      method: 'PUT',
+      url: `/api/classes/${classId}/quote-config`,
+      payload: {
+        source: 'builtin',
+        refresh_minutes: 30,
+        lines: [
+          { text: '今天的句子', author: '班主任' },
+          { text: '', author: '空句子应被忽略' },
+        ],
+      },
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(withLines.statusCode).toBe(200)
+    expect(withLines.json().config).toEqual({
+      source: 'builtin',
+      lines: [{ text: '今天的句子', author: '班主任' }],
+      refresh_minutes: 30,
+    })
+
+    // 超长句子被拒绝
+    const tooLong = await inject({
+      method: 'PUT',
+      url: `/api/classes/${classId}/quote-config`,
+      payload: { source: 'builtin', lines: [{ text: '字'.repeat(81) }] },
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(tooLong.statusCode).toBe(400)
+
     const badSource = await inject({
       method: 'PUT',
       url: `/api/classes/${classId}/quote-config`,
@@ -185,7 +215,7 @@ describe('消息弹出开关/删除 + 快捷短语 + 家长链接 + 创建教师
       headers: { authorization: `Bearer ${teacherToken}` },
     })
     expect(back.statusCode).toBe(200)
-    expect(back.json().config).toEqual({ source: 'builtin' })
+    expect(back.json().config).toEqual({ source: 'builtin', lines: [], refresh_minutes: 0 })
   })
 
   it('快捷短语：默认空 → 配置 → 读取', async () => {    const empty = await inject({
