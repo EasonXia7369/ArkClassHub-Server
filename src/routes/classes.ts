@@ -545,6 +545,20 @@ classRoutes.post('/api/classes/:id/students/bulk', ...teacher, async (c) => {
   })
 })
 
+/** 当天生日学生（教师/大板用，返回真实姓名） */
+classRoutes.get('/api/classes/:id/birthdays/today', ...reader, async (c) => {
+  const classId = Number(c.req.param('id'))
+  const now = new Date()
+  const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const rows = (
+    await c.env.DB.prepare(
+      'SELECT name FROM students WHERE class_id = ?1 AND active = 1 AND birthday = ?2 ORDER BY seq',
+    ).bind(classId, mmdd)
+      .all<any>()
+  ).results
+  return c.json({ day: new Date().toISOString().slice(0, 10), names: rows.map((r: any) => r.name) })
+})
+
 /** 玩家导入生日：body { birthdays: [{ name, birthday: 'MM-DD' }] }，按姓名匹配本班学生 */
 classRoutes.post('/api/classes/:id/students/birthdays', ...teacher, async (c) => {
   const classId = Number(c.req.param('id'))

@@ -204,7 +204,7 @@ parentRoutes.get('/api/parent/:key', async (c) => {
   // 已绑定家长若未同意最新版协议 → 前端弹同意框（未绑定家长在绑定成功后另行处理）
   const consent = bind ? await parentConsentOf(c, bind.bindId) : null
 
-  const [tasks, attendance, timetable, birthdays] = await Promise.all([
+  const [tasks, attendance, timetable] = await Promise.all([
     c.env.DB
       .prepare(
         `SELECT subject, content FROM homework_tasks
@@ -238,11 +238,6 @@ parentRoutes.get('/api/parent/:key', async (c) => {
       .bind(classId, weekStart)
       .all<any>()
       .then((r) => r.results),
-    c.env.DB
-      .prepare('SELECT name FROM students WHERE class_id = ?1 AND active = 1 AND birthday = ?2 ORDER BY seq')
-      .bind(classId, dayjs().format('MM-DD'))
-      .all<any>()
-      .then((r) => r.results.map((s: any) => mask(s.name))),
   ])
 
   // 在读学生名单仅用于内部脱敏映射；学号是绑定凭据，绝不公开返回
@@ -320,7 +315,6 @@ parentRoutes.get('/api/parent/:key', async (c) => {
     attendance_today: att,
     weekly,
     timetable,
-    birthdays,
     bound_student: bound,
     consent,
   })
