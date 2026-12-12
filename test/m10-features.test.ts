@@ -238,6 +238,14 @@ describe('消息弹出开关/删除 + 快捷短语 + 家长链接 + 创建教师
 
     const rows = (await db.prepare('SELECT birthday FROM students WHERE id = ?').bind(stuId).all()) as Array<{ birthday: string }>
     expect(rows[0]?.birthday).toBe('01-15')
+
+    // 班级详情接口必须回传 birthday，否则前端导入后重新拉取名单仍显示「未填」
+    const detail = await inject({
+      method: 'GET',
+      url: `/api/classes/${classId}`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(detail.json().students.find((s: any) => s.name === '陈一')?.birthday).toBe('01-15')
   })
 
   it('快捷短语：默认空 → 配置 → 读取', async () => {    const empty = await inject({

@@ -126,7 +126,7 @@ classRoutes.get('/api/classes/:id', ...reader, async (c) => {
   if (!cls) return c.json({ error: '班级不存在' }, 404)
   const students = (
     await c.env.DB.prepare(
-      'SELECT id, name, seq, pinyin_initial, student_no, CASE WHEN id_tail_hash IS NOT NULL THEN 1 ELSE 0 END AS has_id_tail, active FROM students WHERE class_id = ? ORDER BY seq',
+      'SELECT id, name, seq, pinyin_initial, student_no, birthday, CASE WHEN id_tail_hash IS NOT NULL THEN 1 ELSE 0 END AS has_id_tail, active FROM students WHERE class_id = ? ORDER BY seq',
     )
       .bind(cls.id)
       .all<any>()
