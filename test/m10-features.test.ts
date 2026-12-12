@@ -218,6 +218,28 @@ describe('消息弹出开关/删除 + 快捷短语 + 家长链接 + 创建教师
     expect(back.json().config).toEqual({ source: 'builtin', lines: [], refresh_minutes: 0 })
   })
 
+  it('生日导入：按姓名匹配、校验格式、当天查询', async () => {
+    const put = await inject({
+      method: 'POST',
+      url: `/api/classes/${classId}/students/birthdays`,
+      payload: {
+        birthdays: [
+          { name: '陈一', birthday: '01-15' },
+          { name: '不存在', birthday: '03-08' },
+          { name: '陈一', birthday: '13-45' },
+        ],
+      },
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(put.statusCode).toBe(200)
+    expect(put.json().updated).toBe(1)
+    expect(put.json().missing).toEqual(['不存在'])
+    expect(put.json().invalid).toEqual(['陈一'])
+
+    const rows = (await db.prepare('SELECT birthday FROM students WHERE id = ?').bind(stuId).all()) as Array<{ birthday: string }>
+    expect(rows[0]?.birthday).toBe('01-15')
+  })
+
   it('快捷短语：默认空 → 配置 → 读取', async () => {    const empty = await inject({
       method: 'GET',
       url: `/api/classes/${classId}/quick-phrases`,

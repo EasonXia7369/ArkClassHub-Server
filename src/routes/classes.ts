@@ -545,6 +545,57 @@ classRoutes.post('/api/classes/:id/students/bulk', ...teacher, async (c) => {
   })
 })
 
+/** 玩家导入生日：body { birthdays: [{ name, birthday: 'MM-DD' }] }，按姓名匹配本班学生 */
+classRoutes.post('/api/classes/:id/students/birthdays', ...teacher, async (c) => {
+  const classId = Number(c.req.param('id'))
+  const { birthdays } = await c.req.json<{
+    birthdays?: Array<{ name?: string; birthday?: string }>
+  }>()
+  if (!Array.isArray(birthdays) || birthdays.length === 0) {
+    return c.json({ error: '生日名单不能为空' }, 400)
+  }
+  if (birthdays.length > 300) return c.json({ error: '单次最多导入 300 人' }, 400)
+
+  const students = (
+    await c.env.DB.prepare('SELECT id, name FROM students WHERE class_id = ?1')
+      .bind(classId)
+      .all<any>()
+  ).results
+  const byName = new Map(students.map((s: any) => [s.name, s.id as number]))
+  const updated: string[] = []
+  const missing: string[] = []
+  const invalid: string[] = []
+  const batch: D1PreparedStatement[] = []
+  for (const item of birthdays) {
+    const name = (item?.name ?? '').trim()
+    const b = (item?.birthday ?? '').trim()
+    if (!name) continue
+    if (!/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(b)) {
+      invalid.push(name)
+      continue
+    }
+    const sid = byName.get(name)
+    if (!sid) {
+      missing.push(name)
+      continue
+    }
+    batch.push(
+      c.env.DB.prepare('UPDATE students SET birthday = ?1 WHERE id = ?2').bind(b, sid),
+    )
+    updated.push(name)
+  }
+  if (batch.length) await c.env.DB.batch(batch)
+  audit(
+    c.env.DB,
+    classId,
+    'teacher',
+    c.get('user')!.userId,
+    '导入学生生日',
+    `更新 ${updated.length} 人${missing.length ? `，未匹配 ${missing.length} 人` : ''}${invalid.length ? `，格式错误 ${invalid.length} 人` : ''}`,
+  ).run()
+  return c.json({ updated: updated.length, missing, invalid })
+})
+
 /** 学号校验：原样文本（保前导零），班级内唯一（停用学生也占用，与唯一索引一致）。 */
 async function checkStudentNo(
   c: any,

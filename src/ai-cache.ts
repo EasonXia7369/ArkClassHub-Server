@@ -8,7 +8,7 @@ import type { D1Database } from '@cloudflare/workers-types'
  * 数据一变指纹就变，自然触发重新生成；数据没变则直接复用上次结果。
  */
 
-export type AiOutputKind = 'report_summary' | 'attendance_insights' | 'exam_summary'
+export type AiOutputKind = 'report_summary' | 'attendance_insights' | 'exam_summary' | 'birthday_wish'
 
 export interface CachedAiOutput<T = any> {
   payload: T

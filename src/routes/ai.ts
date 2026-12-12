@@ -356,3 +356,49 @@ aiRoutes.post('/api/ai/config/test', authenticate, requireRole('admin'), async (
     return c.json({ ok: false, error: e instanceof AiError ? e.message : 'AI 调用失败' }, 200)
   }
 })
+
+/* ---------- 生日祝福（家长视图：按班级码 key 公开访问，姓名脱敏，按日期+名单缓存） ---------- */
+
+aiRoutes.post('/api/birthday/wish', async (c) => {
+  const { key, names, force } = await c.req.json<{
+    key?: string
+    names?: string[]
+    force?: boolean
+  }>()
+  if (!key || typeof key !== 'string') return c.json({ error: '缺少班级码' }, 400)
+  const cls = await c.env.DB.prepare('SELECT id FROM classes WHERE parent_key = ?1').bind(key).first<{ id: number }>()
+  if (!cls) return c.json({ error: '链接无效' }, 404)
+  const clean = Array.isArray(names) ? names.map((n) => String(n ?? '').trim().slice(0, 20)).filter(Boolean) : []
+  if (!clean.length) return c.json({ text: '' })
+
+  const cfg = await resolveAiConfig(c.env, c.env.DB)
+  if (!cfg.kind.match(/^(custom|workers)$/)) return c.json({ text: '', unavailable: true })
+
+  const today = dayjs().format('YYYY-MM-DD')
+  const scope = `${today}|${clean.join(',')}`
+  const fp = await fingerprintOf({ names: clean })
+  if (!force) {
+    const hit = await readAiOutput<{ text: string }>(c.env.DB, cls.id, 'birthday_wish', scope, fp)
+    if (hit) return c.json({ text: hit.payload.text, cached: true })
+  }
+
+  try {
+    const text = await aiComplete(
+      c.env,
+      c.env.DB,
+      [
+        '你是班主任助手，为班级家长视图写一条生日祝福。',
+        '',
+        '【输入】今天是寿星的学生名单（姓名已脱敏为「姓+拼音首字母」，如 张S、李M）。',
+        '【写法】60~120 字，一段话，温暖、简洁、贴合校园语境；若有多人，写一条祝福全体（逐一提到名单里的每位，不要遗漏）；不要加标题、不要分点、不要出现"家长您好"这类开头。',
+        '【硬性要求】只使用给定名单，不得编造名字；直接输出祝福正文。',
+      ].join('\n'),
+      JSON.stringify({ 日期: today, 寿星: clean }),
+      { maxTokens: 300 },
+    )
+    await writeAiOutput(c.env.DB, cls.id, 'birthday_wish', scope, fp, { text }, cfg.model ?? null)
+    return c.json({ text, cached: false })
+  } catch (e: any) {
+    return c.json({ error: e instanceof AiError ? e.message : 'AI 调用失败' }, 502)
+  }
+})
