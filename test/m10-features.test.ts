@@ -246,6 +246,15 @@ describe('消息弹出开关/删除 + 快捷短语 + 家长链接 + 创建教师
       headers: { authorization: `Bearer ${teacherToken}` },
     })
     expect(detail.json().students.find((s: any) => s.name === '陈一')?.birthday).toBe('01-15')
+
+    // 当天生日接口用客户端传的本地日期（Cloudflare Workers 的 UTC 会在北京凌晨算成前一天）
+    const todayRes = await inject({
+      method: 'GET',
+      url: `/api/classes/${classId}/birthdays/today?day=2026-01-15`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+    })
+    expect(todayRes.json().day).toBe('2026-01-15')
+    expect(todayRes.json().names).toEqual(['陈一'])
   })
 
   it('快捷短语：默认空 → 配置 → 读取', async () => {    const empty = await inject({

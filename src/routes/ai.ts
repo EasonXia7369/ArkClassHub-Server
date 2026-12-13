@@ -360,10 +360,11 @@ aiRoutes.post('/api/ai/config/test', authenticate, requireRole('admin'), async (
 /* ---------- 生日祝福（家长视图：按班级码 key 公开访问，姓名脱敏，按日期+名单缓存） ---------- */
 
 aiRoutes.post('/api/birthday/wish', authenticate, async (c) => {
-  const { classId, names, force } = await c.req.json<{
+  const { classId, names, force, day } = await c.req.json<{
     classId?: number
     names?: string[]
     force?: boolean
+    day?: string
   }>()
   const cid = Number(classId)
   if (!cid) return c.json({ error: '缺少班级' }, 400)
@@ -375,7 +376,9 @@ aiRoutes.post('/api/birthday/wish', authenticate, async (c) => {
   const cfg = await resolveAiConfig(c.env, c.env.DB)
   if (!cfg.kind.match(/^(custom|workers)$/)) return c.json({ text: '', unavailable: true })
 
-  const today = dayjs().format('YYYY-MM-DD')
+  const today = /^\d{4}-\d{2}-\d{2}$/.test(day ?? '')
+    ? day!
+    : dayjs(Date.now() + 8 * 3600_000).format('YYYY-MM-DD')
   const scope = `${today}|${clean.join(',')}`
   const fp = await fingerprintOf({ names: clean })
   if (!force) {

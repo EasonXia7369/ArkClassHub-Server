@@ -545,18 +545,25 @@ classRoutes.post('/api/classes/:id/students/bulk', ...teacher, async (c) => {
   })
 })
 
-/** 当天生日学生（教师/大板用，返回真实姓名） */
+/** 当天生日学生（教师/大板用，返回真实姓名）
+ *  日期口径：优先用客户端传的 day（本地日期，大板每跨天会重取）；
+ *  未传时按中国时区 UTC+8 计算——Cloudflare Workers 的 new Date() 是 UTC，
+ *  直接用 getDate() 会在北京时间凌晨 0~8 点算成前一天，导致生日晚一天才出现/多留一天。
+ */
 classRoutes.get('/api/classes/:id/birthdays/today', ...reader, async (c) => {
   const classId = Number(c.req.param('id'))
-  const now = new Date()
-  const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const day = c.req.query('day')
+  const localDay = /^\d{4}-\d{2}-\d{2}$/.test(day ?? '')
+    ? day!
+    : new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+  const mmdd = localDay.slice(5)
   const rows = (
     await c.env.DB.prepare(
       'SELECT name FROM students WHERE class_id = ?1 AND active = 1 AND birthday = ?2 ORDER BY seq',
     ).bind(classId, mmdd)
       .all<any>()
   ).results
-  return c.json({ day: new Date().toISOString().slice(0, 10), names: rows.map((r: any) => r.name) })
+  return c.json({ day: localDay, names: rows.map((r: any) => r.name) })
 })
 
 /** 玩家导入生日：body { birthdays: [{ name, birthday: 'MM-DD' }] }，按姓名匹配本班学生 */
