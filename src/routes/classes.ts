@@ -566,6 +566,101 @@ classRoutes.get('/api/classes/:id/birthdays/today', ...reader, async (c) => {
   return c.json({ day: localDay, names: rows.map((r: any) => r.name) })
 })
 
+/* ---------- 天气城市（Open-Meteo 免 Key） ---------- */
+
+/** 中文城市名搜索 → 候选列表（地理编码），只取中国及附近结果 */
+classRoutes.get('/api/weather/search', ...reader, async (c) => {
+  const q = (c.req.query('q') ?? '').trim()
+  if (!q) return c.json({ results: [] })
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=zh&format=json`
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return c.json({ results: [] })
+    const j = await res.json<any>()
+    const results = (j.results ?? []).map((r: any) => ({
+      name: r.name,
+      admin1: r.admin1 ?? '',
+      country: r.country ?? '',
+      latitude: r.latitude,
+      longitude: r.longitude,
+      label: [r.country, r.admin1, r.name].filter(Boolean).join(' · '),
+    }))
+    return c.json({ results })
+  } catch {
+    return c.json({ results: [] })
+  }
+})
+
+/** 保存班级天气城市 */
+classRoutes.put('/api/classes/:id/weather-config', ...teacher, async (c) => {
+  const classId = Number(c.req.param('id'))
+  const { city, latitude, longitude } = await c.req.json<{
+    city?: string
+    latitude?: number
+    longitude?: number
+  }>()
+  const name = (city ?? '').trim().slice(0, 40)
+  const lat = Number(latitude)
+  const lon = Number(longitude)
+  if (!name || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    return c.json({ error: '城市或坐标无效' }, 400)
+  }
+  const cfg = { city: name, latitude: lat, longitude: lon }
+  await c.env.DB.prepare('UPDATE classes SET weather_config = ?1 WHERE id = ?2')
+    .bind(JSON.stringify(cfg), classId).run()
+  audit(c.env.DB, classId, 'teacher', c.get('user')!.userId, '设置天气城市', name).run()
+  return c.json({ config: cfg })
+})
+
+/** 清除班级天气城市（大板将不再显示天气卡） */
+classRoutes.delete('/api/classes/:id/weather-config', ...teacher, async (c) => {
+  const classId = Number(c.req.param('id'))
+  await c.env.DB.prepare('UPDATE classes SET weather_config = ?1 WHERE id = ?2').bind('', classId).run()
+  audit(c.env.DB, classId, 'teacher', c.get('user')!.userId, '清除天气城市', '').run()
+  return c.json({ ok: true })
+})
+
+/** 当天天气（大板右上角独立卡）；按班级内存缓存 30 分钟 */
+const weatherCache = new Map<number, { at: number; data: any }>()
+classRoutes.get('/api/classes/:id/weather', ...reader, async (c) => {
+  const classId = Number(c.req.param('id'))
+  const cls = await c.env.DB.prepare('SELECT weather_config FROM classes WHERE id = ?')
+    .bind(classId).first<any>()
+  if (!cls?.weather_config) return c.json({ weather: null })
+  let cfg: { city: string; latitude: number; longitude: number }
+  try { cfg = JSON.parse(cls.weather_config) } catch { return c.json({ weather: null }) }
+
+  const hit = weatherCache.get(classId)
+  if (hit && Date.now() - hit.at < 30 * 60_000) return c.json({ weather: hit.data })
+
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${cfg.latitude}&longitude=${cfg.longitude}` +
+      `&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m` +
+      `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+      `&timezone=Asia%2FShanghai&forecast_days=1`
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return c.json({ weather: null })
+    const j = await res.json<any>()
+    const cur = j.current ?? {}
+    const daily = j.daily ?? {}
+    const data = {
+      city: cfg.city,
+      temp: Math.round(cur.temperature_2m ?? 0),
+      code: cur.weather_code ?? 0,
+      high: Math.round(daily.temperature_2m_max?.[0] ?? 0),
+      low: Math.round(daily.temperature_2m_min?.[0] ?? 0),
+      precipitation: daily.precipitation_probability_max?.[0] ?? 0,
+      windSpeed: Math.round(cur.wind_speed_10m ?? 0),
+      windDir: cur.wind_direction_10m ?? 0,
+      observedAt: cur.time ?? '',
+    }
+    weatherCache.set(classId, { at: Date.now(), data })
+    return c.json({ weather: data })
+  } catch {
+    return c.json({ weather: null })
+  }
+})
+
 /** 玩家导入生日：body { birthdays: [{ name, birthday: 'MM-DD' }] }，按姓名匹配本班学生 */
 classRoutes.post('/api/classes/:id/students/birthdays', ...teacher, async (c) => {
   const classId = Number(c.req.param('id'))
