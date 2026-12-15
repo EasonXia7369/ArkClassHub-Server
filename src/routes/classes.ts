@@ -566,7 +566,29 @@ classRoutes.get('/api/classes/:id/birthdays/today', ...reader, async (c) => {
   return c.json({ day: localDay, names: rows.map((r: any) => r.name) })
 })
 
-/* ---------- 天气城市（Open-Meteo 免 Key） ---------- */
+/* ---------- 天气城市 + 气象预警（内置 Open-Meteo / 中央气象台，可自定义接口） ---------- */
+
+type WeatherCfg = {
+  city: string
+  latitude: number
+  longitude: number
+  weatherApi?: string
+  alarmApi?: string
+}
+type Alarm = { title: string; text: string; level: 'blue' | 'yellow' | 'orange' | 'red'; issuedAt: string; url: string }
+
+/** 校验自定义接口地址：只允许 http(s)，最长 500 字符；空串表示用内置源 */
+function safeApiUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  if (s.length > 500) return ''
+  try {
+    const u = new URL(s)
+    return u.protocol === 'http:' || u.protocol === 'https:' ? s : ''
+  } catch {
+    return ''
+  }
+}
 
 /** 中文城市名搜索 → 候选列表（地理编码），只取中国及附近结果 */
 classRoutes.get('/api/weather/search', ...reader, async (c) => {
@@ -591,23 +613,30 @@ classRoutes.get('/api/weather/search', ...reader, async (c) => {
   }
 })
 
-/** 保存班级天气城市 */
+/** 保存班级天气城市与自定义接口（留空则用内置源） */
 classRoutes.put('/api/classes/:id/weather-config', ...teacher, async (c) => {
   const classId = Number(c.req.param('id'))
-  const { city, latitude, longitude } = await c.req.json<{
+  const body = await c.req.json<{
     city?: string
     latitude?: number
     longitude?: number
+    weatherApi?: string
+    alarmApi?: string
   }>()
-  const name = (city ?? '').trim().slice(0, 40)
-  const lat = Number(latitude)
-  const lon = Number(longitude)
+  const name = (body.city ?? '').trim().slice(0, 40)
+  const lat = Number(body.latitude)
+  const lon = Number(body.longitude)
   if (!name || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     return c.json({ error: '城市或坐标无效' }, 400)
   }
-  const cfg = { city: name, latitude: lat, longitude: lon }
+  const cfg: WeatherCfg = { city: name, latitude: lat, longitude: lon }
+  const weatherApi = safeApiUrl(body.weatherApi)
+  const alarmApi = safeApiUrl(body.alarmApi)
+  if (weatherApi) cfg.weatherApi = weatherApi
+  if (alarmApi) cfg.alarmApi = alarmApi
   await c.env.DB.prepare('UPDATE classes SET weather_config = ?1 WHERE id = ?2')
     .bind(JSON.stringify(cfg), classId).run()
+  weatherCache.delete(classId)
   audit(c.env.DB, classId, 'teacher', c.get('user')!.userId, '设置天气城市', name).run()
   return c.json({ config: cfg })
 })
@@ -616,49 +645,109 @@ classRoutes.put('/api/classes/:id/weather-config', ...teacher, async (c) => {
 classRoutes.delete('/api/classes/:id/weather-config', ...teacher, async (c) => {
   const classId = Number(c.req.param('id'))
   await c.env.DB.prepare('UPDATE classes SET weather_config = ?1 WHERE id = ?2').bind('', classId).run()
+  weatherCache.delete(classId)
   audit(c.env.DB, classId, 'teacher', c.get('user')!.userId, '清除天气城市', '').run()
   return c.json({ ok: true })
 })
 
-/** 当天天气（大板右上角独立卡）；按班级内存缓存 30 分钟 */
+/** 天气 + 预警；按班级内存缓存 10 分钟（预警需较快刷新） */
 const weatherCache = new Map<number, { at: number; data: any }>()
+const WEATHER_TTL = 10 * 60_000
+
+/** 内置 Open-Meteo 实况参数 */
+function openMeteoParams(cfg: WeatherCfg): string {
+  return `latitude=${cfg.latitude}&longitude=${cfg.longitude}` +
+    `&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m` +
+    `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+    `&timezone=Asia%2FShanghai&forecast_days=1`
+}
+
+/** 取天气：自定义 URL 支持 {lat}/{lon}/{city} 占位符；若未带 latitude 参数则补内置查询串 */
+async function fetchWeather(cfg: WeatherCfg): Promise<any> {
+  const custom = cfg.weatherApi || ''
+  const hasPlaceholder = /\{(lat|lon|city)\}/.test(custom)
+  let url = custom || `https://api.open-meteo.com/v1/forecast?${openMeteoParams(cfg)}`
+  url = url.replaceAll('{lat}', String(cfg.latitude))
+    .replaceAll('{lon}', String(cfg.longitude))
+    .replaceAll('{city}', encodeURIComponent(cfg.city))
+  // 自定义地址既没有占位符也没有 latitude 参数时，补上内置查询串（方便直接粘贴 Open-Meteo 地址）
+  if (custom && !hasPlaceholder && !/[?&]latitude=/.test(url)) {
+    url += (url.includes('?') ? '&' : '?') + openMeteoParams(cfg)
+  }
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
+  if (!res.ok) throw new Error('weather api ' + res.status)
+  const j = await res.json<any>()
+  const w = j.weather ?? j.data?.weather ?? j
+  const cur = j.current ?? w.current ?? {}
+  const daily = j.daily ?? w.daily ?? {}
+  const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0 }
+  return {
+    city: cfg.city,
+    temp: Math.round(num(w.temp ?? cur.temperature_2m)),
+    code: num(w.code ?? cur.weather_code),
+    high: Math.round(num(w.high ?? daily.temperature_2m_max?.[0])),
+    low: Math.round(num(w.low ?? daily.temperature_2m_min?.[0])),
+    precipitation: num(w.precipitation ?? daily.precipitation_probability_max?.[0]),
+    windSpeed: Math.round(num(w.windSpeed ?? cur.wind_speed_10m)),
+    windDir: num(w.windDir ?? cur.wind_direction_10m),
+    observedAt: String(w.observedAt ?? cur.time ?? ''),
+  }
+}
+
+/** 取预警：内置中央气象台全国列表按城市名过滤；自定义接口则信任其已过滤结果 */
+async function fetchAlarms(cfg: WeatherCfg): Promise<Alarm[]> {
+  let url = cfg.alarmApi || 'https://www.nmc.cn/rest/findAlarm?pageNo=1&pageSize=200'
+  url = url.replaceAll('{city}', encodeURIComponent(cfg.city))
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
+  if (!res.ok) throw new Error('alarm api ' + res.status)
+  const j = await res.json<any>()
+  const list: any[] = Array.isArray(j)
+    ? j
+    : (j.alarms ?? j.results ?? j.list ?? j.data?.alarms ?? j.data?.page?.list ?? [])
+  if (!Array.isArray(list)) return []
+  const levelOf = (s: string): Alarm['level'] =>
+    s === '红色' ? 'red' : s === '橙色' ? 'orange' : s === '蓝色' ? 'blue' : 'yellow'
+  const alarms: Alarm[] = []
+  for (const a of list) {
+    const title = String(a?.title ?? a?.text ?? a?.name ?? a?.alert ?? '').trim()
+    if (!title) continue
+    // 内置全国列表须按城市名过滤；自定义接口由老师保证已按城市过滤
+    if (!cfg.alarmApi && !title.includes(cfg.city)) continue
+    const core = title.replace(/^.*?(?:气象台|气象局)发布/, '').trim()
+    const m = /(蓝色|黄色|橙色|红色)预警/.exec(core)
+    const text = m ? core.slice(0, core.indexOf(m[0]) + m[0].length) : core.slice(0, 24)
+    alarms.push({
+      title,
+      text,
+      level: m ? levelOf(m[1]) : 'yellow',
+      issuedAt: String(a.issuetime ?? a.issuedAt ?? a.time ?? a.date ?? ''),
+      url: String(a.url ?? a.link ?? ''),
+    })
+  }
+  const rank: Record<Alarm['level'], number> = { red: 0, orange: 1, yellow: 2, blue: 3 }
+  alarms.sort((x, y) => rank[x.level] - rank[y.level] || String(y.issuedAt).localeCompare(String(x.issuedAt)))
+  return alarms.slice(0, 3)
+}
+
 classRoutes.get('/api/classes/:id/weather', ...reader, async (c) => {
   const classId = Number(c.req.param('id'))
   const cls = await c.env.DB.prepare('SELECT weather_config FROM classes WHERE id = ?')
     .bind(classId).first<any>()
-  if (!cls?.weather_config) return c.json({ weather: null })
-  let cfg: { city: string; latitude: number; longitude: number }
-  try { cfg = JSON.parse(cls.weather_config) } catch { return c.json({ weather: null }) }
+  if (!cls?.weather_config) return c.json({ weather: null, alarms: [] })
+  let cfg: WeatherCfg
+  try { cfg = JSON.parse(cls.weather_config) } catch { return c.json({ weather: null, alarms: [] }) }
 
   const hit = weatherCache.get(classId)
-  if (hit && Date.now() - hit.at < 30 * 60_000) return c.json({ weather: hit.data })
+  if (hit && Date.now() - hit.at < WEATHER_TTL) return c.json(hit.data)
 
-  try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${cfg.latitude}&longitude=${cfg.longitude}` +
-      `&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m` +
-      `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
-      `&timezone=Asia%2FShanghai&forecast_days=1`
-    const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
-    if (!res.ok) return c.json({ weather: null })
-    const j = await res.json<any>()
-    const cur = j.current ?? {}
-    const daily = j.daily ?? {}
-    const data = {
-      city: cfg.city,
-      temp: Math.round(cur.temperature_2m ?? 0),
-      code: cur.weather_code ?? 0,
-      high: Math.round(daily.temperature_2m_max?.[0] ?? 0),
-      low: Math.round(daily.temperature_2m_min?.[0] ?? 0),
-      precipitation: daily.precipitation_probability_max?.[0] ?? 0,
-      windSpeed: Math.round(cur.wind_speed_10m ?? 0),
-      windDir: cur.wind_direction_10m ?? 0,
-      observedAt: cur.time ?? '',
-    }
-    weatherCache.set(classId, { at: Date.now(), data })
-    return c.json({ weather: data })
-  } catch {
-    return c.json({ weather: null })
-  }
+  // 天气与预警互不影响：任一失败只置空对应部分
+  const [weather, alarms] = await Promise.all([
+    fetchWeather(cfg).catch(() => null),
+    fetchAlarms(cfg).catch(() => [] as Alarm[]),
+  ])
+  const data = { weather, alarms }
+  weatherCache.set(classId, { at: Date.now(), data })
+  return c.json(data)
 })
 
 /** 玩家导入生日：body { birthdays: [{ name, birthday: 'MM-DD' }] }，按姓名匹配本班学生 */
