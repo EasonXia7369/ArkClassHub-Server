@@ -566,16 +566,48 @@ classRoutes.get('/api/classes/:id/birthdays/today', ...reader, async (c) => {
   return c.json({ day: localDay, names: rows.map((r: any) => r.name) })
 })
 
-/* ---------- 天气城市 + 气象预警（内置 Open-Meteo / 中央气象台，可自定义接口） ---------- */
+/* ---------- 天气城市 + 气象预警（内置小米天气 wtr-v3，可自定义接口） ---------- */
+
+const XIAOMI_BASE = 'https://weatherapi.market.xiaomi.com/wtr-v3'
+const XIAOMI_AUTH = 'appKey=weather20151024&sign=zUFJoAR2ZVrDy1vF3D07&locale=zh_cn&isGlobal=false'
 
 type WeatherCfg = {
   city: string
   latitude: number
   longitude: number
+  locationKey?: string
   weatherApi?: string
   alarmApi?: string
 }
-type Alarm = { title: string; text: string; level: 'blue' | 'yellow' | 'orange' | 'red'; issuedAt: string; url: string }
+type Alarm = {
+  title: string
+  text: string
+  level: 'blue' | 'yellow' | 'orange' | 'red'
+  issuedAt: string
+  url: string
+  detail?: string
+}
+
+/** 小米天气 0~49 天气码 → WMO 码（沿用前端图标映射）+ 精确中文描述 */
+const XIAOMI_CODE: Record<number, { code: number; label: string }> = {
+  0: { code: 0, label: '晴' }, 1: { code: 2, label: '多云' }, 2: { code: 3, label: '阴' },
+  3: { code: 80, label: '阵雨' }, 4: { code: 95, label: '雷阵雨' }, 5: { code: 96, label: '雷阵雨伴冰雹' },
+  6: { code: 85, label: '雨夹雪' }, 7: { code: 51, label: '小雨' }, 8: { code: 61, label: '中雨' },
+  9: { code: 63, label: '大雨' }, 10: { code: 65, label: '暴雨' }, 11: { code: 65, label: '大暴雨' },
+  12: { code: 65, label: '特大暴雨' }, 13: { code: 86, label: '阵雪' }, 14: { code: 71, label: '小雪' },
+  15: { code: 73, label: '中雪' }, 16: { code: 75, label: '大雪' }, 17: { code: 75, label: '暴雪' },
+  18: { code: 45, label: '雾' }, 19: { code: 67, label: '冻雨' }, 20: { code: 3, label: '沙尘暴' },
+  21: { code: 61, label: '小到中雨' }, 22: { code: 63, label: '中到大雨' },
+  23: { code: 65, label: '暴雨' }, 24: { code: 65, label: '暴雨' }, 25: { code: 65, label: '暴雨' },
+  26: { code: 73, label: '小到中雪' }, 27: { code: 75, label: '大雪' }, 28: { code: 75, label: '大雪' },
+  29: { code: 3, label: '浮尘' }, 30: { code: 3, label: '扬沙' }, 31: { code: 3, label: '沙尘暴' },
+  32: { code: 45, label: '大雾' }, 33: { code: 45, label: '大雾' }, 34: { code: 48, label: '霾' },
+  35: { code: 48, label: '中度霾' }, 36: { code: 48, label: '重度霾' }, 37: { code: 48, label: '重度霾' },
+  38: { code: 45, label: '大雾' }, 39: { code: 45, label: '大雾' }, 40: { code: 61, label: '小到中雨' },
+  41: { code: 63, label: '中到大雨' }, 42: { code: 65, label: '暴雨' }, 43: { code: 65, label: '暴雨' },
+  44: { code: 65, label: '暴雨' }, 45: { code: 73, label: '小到中雪' }, 46: { code: 75, label: '大雪' },
+  47: { code: 75, label: '大雪' }, 48: { code: 67, label: '冻雨' }, 49: { code: 65, label: '特大暴雨' },
+}
 
 /** 校验自定义接口地址：只允许 http(s)，最长 500 字符；空串表示用内置源 */
 function safeApiUrl(raw: unknown): string {
@@ -590,23 +622,25 @@ function safeApiUrl(raw: unknown): string {
   }
 }
 
-/** 中文城市名搜索 → 候选列表（地理编码），只取中国及附近结果 */
-classRoutes.get('/api/weather/search', ...reader, async (c) => {
+/** 中文城市名搜索 → 小米城市候选（区县级精度，带 locationKey） */
+// 城市搜索不隶属于某个班级，不能挂 readGuard（它需要 :id），只校验登录与角色
+classRoutes.get('/api/weather/search', authenticate, requireRole('teacher', 'admin', 'student'), async (c) => {
   const q = (c.req.query('q') ?? '').trim()
   if (!q) return c.json({ results: [] })
   try {
-    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=zh&format=json`
+    const url = `${XIAOMI_BASE}/location/city/search?name=${encodeURIComponent(q)}&${XIAOMI_AUTH}`
     const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
     if (!res.ok) return c.json({ results: [] })
     const j = await res.json<any>()
-    const results = (j.results ?? []).map((r: any) => ({
-      name: r.name,
-      admin1: r.admin1 ?? '',
-      country: r.country ?? '',
-      latitude: r.latitude,
-      longitude: r.longitude,
-      label: [r.country, r.admin1, r.name].filter(Boolean).join(' · '),
-    }))
+    const list: any[] = Array.isArray(j) ? j : []
+    const num = (v: unknown) => Number(v && typeof v === 'object' ? (v as any).value : v)
+    const results = list.map((r) => ({
+      name: String(r.name ?? ''),
+      label: [r.affiliation, r.name].filter(Boolean).join(' · '),
+      latitude: num(r.latitude),
+      longitude: num(r.longitude),
+      locationKey: String(r.locationKey ?? r.key ?? ''),
+    })).filter((r) => r.name && Number.isFinite(r.latitude) && Number.isFinite(r.longitude))
     return c.json({ results })
   } catch {
     return c.json({ results: [] })
@@ -620,6 +654,7 @@ classRoutes.put('/api/classes/:id/weather-config', ...teacher, async (c) => {
     city?: string
     latitude?: number
     longitude?: number
+    locationKey?: string
     weatherApi?: string
     alarmApi?: string
   }>()
@@ -630,6 +665,8 @@ classRoutes.put('/api/classes/:id/weather-config', ...teacher, async (c) => {
     return c.json({ error: '城市或坐标无效' }, 400)
   }
   const cfg: WeatherCfg = { city: name, latitude: lat, longitude: lon }
+  const locationKey = String(body.locationKey ?? '').trim().slice(0, 80)
+  if (locationKey) cfg.locationKey = locationKey
   const weatherApi = safeApiUrl(body.weatherApi)
   const alarmApi = safeApiUrl(body.alarmApi)
   if (weatherApi) cfg.weatherApi = weatherApi
@@ -654,25 +691,85 @@ classRoutes.delete('/api/classes/:id/weather-config', ...teacher, async (c) => {
 const weatherCache = new Map<number, { at: number; data: any }>()
 const WEATHER_TTL = 10 * 60_000
 
-/** 内置 Open-Meteo 实况参数 */
-function openMeteoParams(cfg: WeatherCfg): string {
-  return `latitude=${cfg.latitude}&longitude=${cfg.longitude}` +
-    `&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m` +
-    `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
-    `&timezone=Asia%2FShanghai&forecast_days=1`
+/** 小米 wtr-v3 通用参数（appKey/sign 为客户端内置值，非密钥） */
+function xiaomiUrl(cfg: WeatherCfg): string {
+  const lk = cfg.locationKey ? `&locationKey=${encodeURIComponent(cfg.locationKey)}` : ''
+  return `${XIAOMI_BASE}/weather/all?latitude=${cfg.latitude}&longitude=${cfg.longitude}` +
+    `${lk}&${XIAOMI_AUTH}&days=3&ts=${Date.now()}`
 }
 
-/** 取天气：自定义 URL 支持 {lat}/{lon}/{city} 占位符；若未带 latitude 参数则补内置查询串 */
-async function fetchWeather(cfg: WeatherCfg): Promise<any> {
+/** 数值可能包在 { unit, value } 里（小米）也可能是裸值（自定义源） */
+function numOf(v: unknown): number {
+  const n = Number(v && typeof v === 'object' ? (v as any).value : v)
+  return Number.isFinite(n) ? n : 0
+}
+
+/** 内置小米天气：一次请求同时取实况与城市预警 */
+async function fetchXiaomi(cfg: WeatherCfg): Promise<any> {
+  const res = await fetch(xiaomiUrl(cfg), { signal: AbortSignal.timeout(8000) })
+  if (!res.ok) throw new Error('xiaomi weather ' + res.status)
+  return await res.json<any>()
+}
+
+/** 小米实况 → 大板天气模型；天气码转 WMO，便于复用现有图标 */
+function parseXiaomiWeather(j: any, cfg: WeatherCfg): any {
+  const cur = j?.current ?? {}
+  const daily = j?.forecastDaily ?? {}
+  const mapped = XIAOMI_CODE[numOf(cur.weather)] ?? { code: 2, label: '多云' }
+  const today = daily.temperature?.value?.[0] ?? {}
+  return {
+    city: cfg.city,
+    temp: Math.round(numOf(cur.temperature)),
+    code: mapped.code,
+    label: mapped.label,
+    high: Math.round(numOf(today.from)),
+    low: Math.round(numOf(today.to)),
+    precipitation: numOf(daily.precipitationProbability?.value?.[0]),
+    windSpeed: Math.round(numOf(cur.wind?.speed)),
+    windDir: numOf(cur.wind?.direction),
+    observedAt: String(cur.pubTime ?? ''),
+  }
+}
+
+const alarmRank: Record<Alarm['level'], number> = { red: 0, orange: 1, yellow: 2, blue: 3 }
+const levelOf = (s: string): Alarm['level'] =>
+  s.includes('红') ? 'red' : s.includes('橙') ? 'orange' : s.includes('蓝') ? 'blue' : 'yellow'
+
+/** 小米 alerts[] → 大板预警模型（已按城市返回，无需再过滤） */
+function parseXiaomiAlarms(j: any): Alarm[] {
+  const list: any[] = Array.isArray(j?.alerts) ? j.alerts : []
+  const alarms: Alarm[] = []
+  for (const a of list) {
+    const title = String(a?.title ?? '').trim()
+    if (!title) continue
+    const short = title.replace(/^.*?(?:气象台|气象局)发布/, '').slice(0, 24)
+    const pub = String(a?.pubTime ?? '')
+    alarms.push({
+      title,
+      text: short || title,
+      level: levelOf(String(a?.level ?? '')),
+      issuedAt: /(\d{2}:\d{2})/.exec(pub)?.[1] ?? '',
+      url: '',
+      detail: String(a?.detail ?? ''),
+    })
+  }
+  alarms.sort((x, y) => alarmRank[x.level] - alarmRank[y.level] || String(y.issuedAt).localeCompare(String(x.issuedAt)))
+  return alarms.slice(0, 3)
+}
+
+/** 自定义天气接口：Open-Meteo 内置查询串 / {lat}/{lon}/{city} 占位符 / 归一化 JSON */
+async function fetchCustomWeather(cfg: WeatherCfg): Promise<any> {
   const custom = cfg.weatherApi || ''
   const hasPlaceholder = /\{(lat|lon|city)\}/.test(custom)
-  let url = custom || `https://api.open-meteo.com/v1/forecast?${openMeteoParams(cfg)}`
-  url = url.replaceAll('{lat}', String(cfg.latitude))
+  let url = custom.replaceAll('{lat}', String(cfg.latitude))
     .replaceAll('{lon}', String(cfg.longitude))
     .replaceAll('{city}', encodeURIComponent(cfg.city))
-  // 自定义地址既没有占位符也没有 latitude 参数时，补上内置查询串（方便直接粘贴 Open-Meteo 地址）
-  if (custom && !hasPlaceholder && !/[?&]latitude=/.test(url)) {
-    url += (url.includes('?') ? '&' : '?') + openMeteoParams(cfg)
+  if (!hasPlaceholder && !/[?&]latitude=/.test(url)) {
+    url += (url.includes('?') ? '&' : '?') +
+      `latitude=${cfg.latitude}&longitude=${cfg.longitude}` +
+      `&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m` +
+      `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+      `&timezone=Asia%2FShanghai&forecast_days=1`
   }
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw new Error('weather api ' + res.status)
@@ -680,24 +777,22 @@ async function fetchWeather(cfg: WeatherCfg): Promise<any> {
   const w = j.weather ?? j.data?.weather ?? j
   const cur = j.current ?? w.current ?? {}
   const daily = j.daily ?? w.daily ?? {}
-  const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0 }
   return {
     city: cfg.city,
-    temp: Math.round(num(w.temp ?? cur.temperature_2m)),
-    code: num(w.code ?? cur.weather_code),
-    high: Math.round(num(w.high ?? daily.temperature_2m_max?.[0])),
-    low: Math.round(num(w.low ?? daily.temperature_2m_min?.[0])),
-    precipitation: num(w.precipitation ?? daily.precipitation_probability_max?.[0]),
-    windSpeed: Math.round(num(w.windSpeed ?? cur.wind_speed_10m)),
-    windDir: num(w.windDir ?? cur.wind_direction_10m),
+    temp: Math.round(numOf(w.temp ?? cur.temperature_2m)),
+    code: numOf(w.code ?? cur.weather_code),
+    high: Math.round(numOf(w.high ?? daily.temperature_2m_max?.[0])),
+    low: Math.round(numOf(w.low ?? daily.temperature_2m_min?.[0])),
+    precipitation: numOf(w.precipitation ?? daily.precipitation_probability_max?.[0]),
+    windSpeed: Math.round(numOf(w.windSpeed ?? cur.wind_speed_10m)),
+    windDir: numOf(w.windDir ?? cur.wind_direction_10m),
     observedAt: String(w.observedAt ?? cur.time ?? ''),
   }
 }
 
-/** 取预警：内置中央气象台全国列表按城市名过滤；自定义接口则信任其已过滤结果 */
-async function fetchAlarms(cfg: WeatherCfg): Promise<Alarm[]> {
-  let url = cfg.alarmApi || 'https://www.nmc.cn/rest/findAlarm?pageNo=1&pageSize=200'
-  url = url.replaceAll('{city}', encodeURIComponent(cfg.city))
+/** 自定义预警接口：兼容中央气象台 NMC / { alarms: [...] } / 裸数组 */
+async function fetchCustomAlarms(cfg: WeatherCfg): Promise<Alarm[]> {
+  let url = (cfg.alarmApi || '').replaceAll('{city}', encodeURIComponent(cfg.city))
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw new Error('alarm api ' + res.status)
   const j = await res.json<any>()
@@ -705,27 +800,21 @@ async function fetchAlarms(cfg: WeatherCfg): Promise<Alarm[]> {
     ? j
     : (j.alarms ?? j.results ?? j.list ?? j.data?.alarms ?? j.data?.page?.list ?? [])
   if (!Array.isArray(list)) return []
-  const levelOf = (s: string): Alarm['level'] =>
-    s === '红色' ? 'red' : s === '橙色' ? 'orange' : s === '蓝色' ? 'blue' : 'yellow'
   const alarms: Alarm[] = []
   for (const a of list) {
     const title = String(a?.title ?? a?.text ?? a?.name ?? a?.alert ?? '').trim()
     if (!title) continue
-    // 内置全国列表须按城市名过滤；自定义接口由老师保证已按城市过滤
-    if (!cfg.alarmApi && !title.includes(cfg.city)) continue
     const core = title.replace(/^.*?(?:气象台|气象局)发布/, '').trim()
     const m = /(蓝色|黄色|橙色|红色)预警/.exec(core)
-    const text = m ? core.slice(0, core.indexOf(m[0]) + m[0].length) : core.slice(0, 24)
     alarms.push({
       title,
-      text,
+      text: m ? core.slice(0, core.indexOf(m[0]) + m[0].length) : core.slice(0, 24),
       level: m ? levelOf(m[1]) : 'yellow',
       issuedAt: String(a.issuetime ?? a.issuedAt ?? a.time ?? a.date ?? ''),
       url: String(a.url ?? a.link ?? ''),
     })
   }
-  const rank: Record<Alarm['level'], number> = { red: 0, orange: 1, yellow: 2, blue: 3 }
-  alarms.sort((x, y) => rank[x.level] - rank[y.level] || String(y.issuedAt).localeCompare(String(x.issuedAt)))
+  alarms.sort((x, y) => alarmRank[x.level] - alarmRank[y.level] || String(y.issuedAt).localeCompare(String(x.issuedAt)))
   return alarms.slice(0, 3)
 }
 
@@ -740,11 +829,15 @@ classRoutes.get('/api/classes/:id/weather', ...reader, async (c) => {
   const hit = weatherCache.get(classId)
   if (hit && Date.now() - hit.at < WEATHER_TTL) return c.json(hit.data)
 
-  // 天气与预警互不影响：任一失败只置空对应部分
-  const [weather, alarms] = await Promise.all([
-    fetchWeather(cfg).catch(() => null),
-    fetchAlarms(cfg).catch(() => [] as Alarm[]),
+  // 内置小米一次请求取回天气+预警；自定义源各自独立，任一失败只置空对应部分
+  const needXiaomi = !cfg.weatherApi || !cfg.alarmApi
+  const [x, customW, customA] = await Promise.all([
+    needXiaomi ? fetchXiaomi(cfg).catch(() => null) : Promise.resolve(null),
+    cfg.weatherApi ? fetchCustomWeather(cfg).catch(() => null) : Promise.resolve(null),
+    cfg.alarmApi ? fetchCustomAlarms(cfg).catch(() => [] as Alarm[]) : Promise.resolve([] as Alarm[]),
   ])
+  const weather = cfg.weatherApi ? customW : (x ? parseXiaomiWeather(x, cfg) : null)
+  const alarms = cfg.alarmApi ? customA : (x ? parseXiaomiAlarms(x) : [])
   const data = { weather, alarms }
   weatherCache.set(classId, { at: Date.now(), data })
   return c.json(data)
