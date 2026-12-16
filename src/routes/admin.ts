@@ -227,3 +227,37 @@ adminRoutes.post('/api/admin/classes/:id/transfer', async (c) => {
   ).run()
   return c.json({ ok: true })
 })
+
+/** 全域日志列表（平台超管）：含各校班级日志与全局操作日志 */
+adminRoutes.get('/api/admin/audit', async (c) => {
+  const limit = Math.min(Number(c.req.query('limit') ?? 200), 500)
+  const logs = (
+    await c.env.DB.prepare(
+      `SELECT a.id, a.class_id, cl.name AS class_name, s.name AS school_name,
+              a.ts, a.actor, u.name AS actor_name, a.action, a.detail
+       FROM audit_logs a
+       LEFT JOIN classes cl ON cl.id = a.class_id
+       LEFT JOIN schools s ON s.id = cl.school_id
+       LEFT JOIN users u ON u.id = a.actor_id
+       ORDER BY a.id DESC LIMIT ?1`,
+    )
+      .bind(limit)
+      .all<any>()
+  ).results
+  return c.json({ logs })
+})
+
+/** 删除单条日志（平台超管，纯删除不留痕） */
+adminRoutes.delete('/api/admin/audit/:id', async (c) => {
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: '无效的日志 ID' }, 400)
+  const r = await c.env.DB.prepare('DELETE FROM audit_logs WHERE id = ?1').bind(id).run()
+  if (!r.meta.changes) return c.json({ error: '日志不存在或已删除' }, 404)
+  return c.json({ ok: true })
+})
+
+/** 清空全部日志（平台超管，纯删除不留痕；二次确认由前端负责） */
+adminRoutes.delete('/api/admin/audit', async (c) => {
+  const r = await c.env.DB.prepare('DELETE FROM audit_logs').run()
+  return c.json({ ok: true, deleted: r.meta.changes ?? 0 })
+})
