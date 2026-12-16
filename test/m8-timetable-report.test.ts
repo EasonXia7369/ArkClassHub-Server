@@ -103,7 +103,7 @@ describe('课程表与周报', () => {
     const bad2 = await inject({
       method: 'PUT',
       url: `/api/classes/${classId}/timetable`,
-      payload: { weekday: 1, periods: [{ period: 13, subject: 'x' }] },
+      payload: { weekday: 1, periods: [{ period: 17, subject: 'x' }] },
       headers: { authorization: `Bearer ${teacherToken}` },
     })
     expect(bad2.statusCode).toBe(400)

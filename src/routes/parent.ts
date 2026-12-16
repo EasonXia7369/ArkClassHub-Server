@@ -6,6 +6,7 @@ import { broadcast } from '../realtime.js'
 import { pushClass, sideTask } from '../push.js'
 import { verifyWxPushToken, wxConfigured, wxMsgSecCheck } from '../push-wx.js'
 import { isoTs } from '../time.js'
+import { parityOfWeek, parseTimetableConfig } from './timetable.js'
 import { CONSENT_VERSION, consentOf, isCurrentVersion } from '../consent.js'
 
 /** 姓名脱敏：张三 → 张S（姓 + 名的拼音首字母，家长可读、外人不可读）。 */
@@ -190,7 +191,7 @@ parentRoutes.get('/api/parent/:key', async (c) => {
   const classId = cls.id
 
   const today = dayjs().format('YYYY-MM-DD')
-  const weekStart = dayjs(today).day() === 0 ? 6 : dayjs(today).day()
+  const weekStart = dayjs(today).day() === 0 ? 7 : dayjs(today).day()
   const mon = dayjs(today)
     .subtract(dayjs(today).day() === 0 ? 6 : dayjs(today).day() - 1, 'day')
     .format('YYYY-MM-DD')
@@ -204,7 +205,7 @@ parentRoutes.get('/api/parent/:key', async (c) => {
   // 已绑定家长若未同意最新版协议 → 前端弹同意框（未绑定家长在绑定成功后另行处理）
   const consent = bind ? await parentConsentOf(c, bind.bindId) : null
 
-  const [tasks, attendance, timetable] = await Promise.all([
+  const [tasks, attendance, timetableRaw, clsCfg] = await Promise.all([
     c.env.DB
       .prepare(
         `SELECT subject, content FROM homework_tasks
@@ -232,13 +233,31 @@ parentRoutes.get('/api/parent/:key', async (c) => {
           .then((r) => r.results),
     c.env.DB
       .prepare(
-        `SELECT period, subject, teacher FROM timetable
+        `SELECT period, week_parity, subject, teacher FROM timetable
          WHERE class_id = ?1 AND weekday = ?2 ORDER BY period`,
       )
       .bind(classId, weekStart)
       .all<any>()
       .then((r) => r.results),
+    c.env.DB
+      .prepare('SELECT timetable_config FROM classes WHERE id = ?1')
+      .bind(classId)
+      .first<any>()
+      .then((r) => r ?? null),
   ])
+
+  // 与 /timetable/today 同口径：按当周单双周解析（「每周」行打底，单/双周行覆盖）
+  const parity = parityOfWeek(parseTimetableConfig(clsCfg?.timetable_config), today)
+  const ttMap = new Map<number, { period: number; subject: string; teacher: string }>()
+  for (const r of timetableRaw) {
+    if ((r.week_parity ?? 'all') === 'all') ttMap.set(r.period, r)
+  }
+  if (parity !== 'all') {
+    for (const r of timetableRaw) {
+      if (r.week_parity === parity) ttMap.set(r.period, r)
+    }
+  }
+  const timetable = [...ttMap.values()].sort((a, b) => a.period - b.period)
 
   // 在读学生名单仅用于内部脱敏映射；学号是绑定凭据，绝不公开返回
   const students = (
