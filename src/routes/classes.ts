@@ -213,14 +213,13 @@ classRoutes.put('/api/classes/:id/quote-config', ...teacher, async (c) => {
     config = { source, cats: picked, max_length: maxLen, refresh_minutes: refresh }
   } else {
     // 内置句子：老师可自定义「句子 + 作者」列表；留空数组则前端回退到默认内置句子
+    // 内置句子：老师可自定义「句子 + 作者」列表，不限条数与字数；留空数组则前端回退到默认内置句子
     const raw = Array.isArray(lines) ? lines : []
-    if (raw.length > 200) return c.json({ error: '最多 200 条句子' }, 400)
     const picked: Array<{ text: string; author: string }> = []
     for (const item of raw) {
       const text = typeof item?.text === 'string' ? item.text.trim() : ''
       if (!text) continue
-      if (text.length > 80) return c.json({ error: '每条句子最多 80 字' }, 400)
-      const author = typeof item?.author === 'string' ? item.author.trim().slice(0, 40) : ''
+      const author = typeof item?.author === 'string' ? item.author.trim() : ''
       picked.push({ text, author })
     }
     config = { source, lines: picked, refresh_minutes: refresh }
